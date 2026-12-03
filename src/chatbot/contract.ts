@@ -89,10 +89,24 @@ export const FIELDS: ReadonlyArray<{ key: TextField; label: string; rule: "requi
   { key: "additionalInstructions", label: "Additional requirements", rule: "askable", max: 1500 },
 ];
 
+/**
+ * A product that isn't in our list ("custom_new") is a quick *product request*:
+ * only what they need, their name and WhatsApp number are required, and it is
+ * sent to the owner straight away (email + WhatsApp) so the owner can reply
+ * whether it can be made. Everything else is optional.
+ */
+export const QUICK_REQUEST_REQUIRED: ReadonlySet<TextField> = new Set<TextField>(["productName", "description", "customerName", "mobile"]);
+
+/** The rule for a field, for this kind of enquiry. */
+export function fieldRule(type: EnquiryType | "", key: TextField): "required" | "askable" | "optional" {
+  if (type === "custom_new") return QUICK_REQUEST_REQUIRED.has(key) ? "required" : "optional";
+  return FIELDS.find((f) => f.key === key)?.rule ?? "optional";
+}
+
 export const ENQUIRY_TYPE_LABEL: Record<EnquiryType, string> = {
   existing_product: "Product enquiry",
   customize_existing: "Customisation of a listed product",
-  custom_new: "Custom product enquiry",
+  custom_new: "New product request (not in our list)",
 };
 
 /** Chat history item sent to the server. */
@@ -127,6 +141,8 @@ export interface EnquirySummary {
   /** Server signature over exactly this enquiry; required to submit it. */
   summaryToken: string;
   expiresAt: number;
+  /** Product request: the website sends it at once, without the Confirm button. */
+  autoSend?: boolean;
 }
 
 export interface ChatResponse {

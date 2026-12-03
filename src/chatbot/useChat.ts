@@ -102,64 +102,9 @@ export function useChat(turnstileBox: React.RefObject<HTMLDivElement | null>) {
     [ensureSession],
   );
 
-  const send = useCallback(
-    async (raw: string, opts: { isRetry?: boolean } = {}) => {
-      const text = raw.trim().slice(0, LIMITS.messageChars);
-      if (!text || busy) return;
-      const prev = messagesRef.current;
-      const base: ChatMessageData[] = opts.isRetry
-        ? prev.filter((m) => !(m.error && m.retry === "send"))
-        : [...prev, { id: uid(), role: "user", text, at: Date.now() }];
-      const history: ChatTurn[] = base.filter((m) => !m.error).map((m) => ({ role: m.role, text: m.text }));
-      messagesRef.current = base;
-      setMessages(base);
-      setBusy("typing");
-      try {
-        const res = await withSession((token) =>
-          sendChat({ sessionToken: token, messages: history.slice(-LIMITS.historyTurns), enquiry, imageAttached: !!image }),
-        );
-        setEnquiry(res.enquiry);
-        setMessages((prev) => [
-          // An older summary can no longer be submitted once a new one exists.
-          ...prev.map((m) => (m.summary && m.summaryState === "pending" && res.summary ? { ...m, summaryState: "replaced" as const } : m)),
-          {
-            id: uid(),
-            role: "assistant",
-            text: res.reply,
-            at: Date.now(),
-            productSlugs: res.productSlugs,
-            ...(res.summary ? { summary: res.summary, summaryState: "pending" as const } : {}),
-          },
-        ]);
-        lastFailed.current = null;
-      } catch (err) {
-        lastFailed.current = { text };
-        const message = err instanceof ChatApiError ? err.message : "Something went wrong. Please try again.";
-        push({ role: "assistant", text: message, error: true, retry: "send" });
-      } finally {
-        setBusy(false);
-      }
-    },
-    [busy, enquiry, image, withSession],
-  );
-
-  const retrySend = useCallback(() => {
-    if (lastFailed.current) void send(lastFailed.current.text, { isRetry: true });
-  }, [send]);
-
-  const editSummary = useCallback(
-    (messageId: string) => {
-      setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, summaryState: "replaced" } : m)));
-      void send("I'd like to edit some details.");
-    },
-    [send],
-  );
-
-  const submit = useCallback(
-    async (messageId: string) => {
-      const msg = messages.find((m) => m.id === messageId);
-      if (!msg?.summary || (msg.summaryState !== "pending" && msg.summaryState !== undefined) || busy) return;
-      const s = msg.summary;
+  /** Sends a signed summary to the team. */
+  const doSubmit = useCallback(
+    async (messageId: string, s: EnquirySummary) => {
       lastSubmit.current = messageId;
       const setState = (state: SummaryState) => setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, summaryState: state } : m)));
       setState("submitting");
@@ -176,12 +121,15 @@ export function useChat(turnstileBox: React.RefObject<HTMLDivElement | null>) {
           }),
         );
         setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, summaryState: res.duplicate ? "duplicate" : "submitted", imageSent: !!image } : m)));
+        const first = s.enquiry.customerName.split(" ")[0];
         const contact = s.enquiry.mobile ? `on WhatsApp/phone (${s.enquiry.mobile}) or by email` : "by email";
         push({
           role: "assistant",
           text: res.duplicate
-            ? `We already have this enquiry (**${res.enquiryId}**) — no need to send it again. Our team will contact you ${contact}.`
-            : `Thank you, ${s.enquiry.customerName.split(" ")[0]}! 🙏 Your enquiry **${res.enquiryId}** has been sent to our team. We'll contact you ${contact} to discuss price, feasibility and delivery.`,
+            ? `We already have this request (**${res.enquiryId}**) — no need to send it again. Our team will contact you ${s.autoSend ? `on WhatsApp (${s.enquiry.mobile})` : contact}.`
+            : s.autoSend
+              ? `✅ Done, ${first}! Your requirement **${res.enquiryId}** has been sent to our team. They'll check whether we can make it and reply to you on WhatsApp (${s.enquiry.mobile}) soon.`
+              : `Thank you, ${first}! 🙏 Your enquiry **${res.enquiryId}** has been sent to our team. We'll contact you ${contact} to discuss price, feasibility and delivery.`,
         });
         setImage(null);
         // Start fresh: the next question is a new conversation topic, not this enquiry.
@@ -192,7 +140,74 @@ export function useChat(turnstileBox: React.RefObject<HTMLDivElement | null>) {
         push({ role: "assistant", text: message, error: true, retry: "submit" });
       }
     },
-    [messages, busy, image, withSession],
+    [image, withSession],
+  );
+
+  const submit = useCallback(
+    async (messageId: string) => {
+      const msg = messagesRef.current.find((m) => m.id === messageId);
+      if (!msg?.summary || (msg.summaryState !== "pending" && msg.summaryState !== undefined) || busy) return;
+      await doSubmit(messageId, msg.summary);
+    },
+    [busy, doSubmit],
+  );
+
+  const send = useCallback(
+    async (raw: string, opts: { isRetry?: boolean } = {}) => {
+      const text = raw.trim().slice(0, LIMITS.messageChars);
+      if (!text || busy) return;
+      const prev = messagesRef.current;
+      const base: ChatMessageData[] = opts.isRetry
+        ? prev.filter((m) => !(m.error && m.retry === "send"))
+        : [...prev, { id: uid(), role: "user", text, at: Date.now() }];
+      const history: ChatTurn[] = base.filter((m) => !m.error).map((m) => ({ role: m.role, text: m.text }));
+      messagesRef.current = base;
+      setMessages(base);
+      setBusy("typing");
+      let autoSend: { id: string; summary: EnquirySummary } | null = null;
+      try {
+        const res = await withSession((token) =>
+          sendChat({ sessionToken: token, messages: history.slice(-LIMITS.historyTurns), enquiry, imageAttached: !!image }),
+        );
+        setEnquiry(res.enquiry);
+        const replyId = uid();
+        if (res.summary?.autoSend) autoSend = { id: replyId, summary: res.summary };
+        setMessages((prev) => [
+          // An older summary can no longer be submitted once a new one exists.
+          ...prev.map((m) => (m.summary && m.summaryState === "pending" && res.summary ? { ...m, summaryState: "replaced" as const } : m)),
+          {
+            id: replyId,
+            role: "assistant",
+            text: res.reply,
+            at: Date.now(),
+            productSlugs: res.productSlugs,
+            ...(res.summary ? { summary: res.summary, summaryState: res.summary.autoSend ? ("submitting" as const) : ("pending" as const) } : {}),
+          },
+        ]);
+        lastFailed.current = null;
+      } catch (err) {
+        lastFailed.current = { text };
+        const message = err instanceof ChatApiError ? err.message : "Something went wrong. Please try again.";
+        push({ role: "assistant", text: message, error: true, retry: "send" });
+      } finally {
+        setBusy(false);
+      }
+      // Product requests (not in our list) go to the team straight away.
+      if (autoSend) await doSubmit(autoSend.id, autoSend.summary);
+    },
+    [busy, enquiry, image, withSession, doSubmit],
+  );
+
+  const retrySend = useCallback(() => {
+    if (lastFailed.current) void send(lastFailed.current.text, { isRetry: true });
+  }, [send]);
+
+  const editSummary = useCallback(
+    (messageId: string) => {
+      setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, summaryState: "replaced" } : m)));
+      void send("I'd like to edit some details.");
+    },
+    [send],
   );
 
   const retrySubmit = useCallback(() => {

@@ -22,7 +22,7 @@ export const baseEnv = (over: Partial<Env> = {}): Env => ({
 
 export const completeEnquiry = (over: Partial<Enquiry> = {}): Enquiry => ({
   ...emptyEnquiry(),
-  enquiryType: "custom_new",
+  enquiryType: "customize_existing",
   customerName: "Rahul Sharma",
   email: "Rahul@Example.com",
   mobile: "98765 43210",
@@ -45,11 +45,16 @@ export const out = (o: Partial<ModelOutput> = {}): string =>
   JSON.stringify({ reply: "Okay!", intent: "general", productSlugs: [], enquiry: emptyEnquiry(), readyForSummary: false, ...o });
 
 /** A worker wired to fakes. `replies` are returned by the fake model in order. */
-export function harness(opts: { replies?: Array<string | Error>; mailError?: Error; turnstileOk?: boolean } = {}) {
+export function harness(opts: { replies?: Array<string | Error>; mailError?: Error; whatsappError?: Error; turnstileOk?: boolean } = {}) {
   const replies = [...(opts.replies ?? [])];
   const modelCalls: Array<{ system: string; contents: Array<{ role: string; text: string }> }> = [];
   const mails: MailMessage[] = [];
+  const alerts: string[] = [];
   const worker = createWorker({
+    whatsapp: () => async (text) => {
+      if (opts.whatsappError) throw opts.whatsappError;
+      alerts.push(text);
+    },
     model: () => async (system, contents) => {
       modelCalls.push({ system, contents: contents.map((c) => ({ ...c })) });
       const next = replies.shift();
@@ -64,7 +69,7 @@ export function harness(opts: { replies?: Array<string | Error>; mailError?: Err
     },
     turnstile: () => async (token) => (opts.turnstileOk ?? true) && token === "good-token",
   });
-  return { worker, modelCalls, mails, replies };
+  return { worker, modelCalls, mails, alerts, replies };
 }
 
 export async function call(worker: ReturnType<typeof createWorker>, path: string, body: unknown, env: Env = baseEnv(), origin: string | null = ORIGIN) {

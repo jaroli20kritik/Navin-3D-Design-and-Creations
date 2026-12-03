@@ -25,6 +25,26 @@ src/chatbot/ ── chat window ──► POST /api/session ─► Turnstile bot
    - any image really is a JPG, PNG or WebP under 5 MB.
 5. **One email goes to you through Resend.** The enquiry ID (for example `N3D-20261203-KU3VJY`) comes from the details themselves and is used as Resend's duplicate-protection key, so the same enquiry is never emailed twice.
 
+## Products that aren't in the list (product requests)
+
+When a customer asks for something you don't list, the assistant asks only **what they need, their name and their WhatsApp number**. The request then goes to you **at once**, with no Confirm button:
+- **by email:** subject "Can we make this? New product request – …", with any photo they attached;
+- **on WhatsApp:** a short alert on your own number, if WhatsApp alerts are set up (below).
+
+You then tell the customer on WhatsApp whether you can make it.
+
+### WhatsApp alerts (optional, free, about 2 minutes)
+They use **CallMeBot**, a free service for sending WhatsApp messages to your own number.
+1. Open https://www.callmebot.com/blog/free-api-whatsapp-messages/ and follow **"How to get the API key"**: save their WhatsApp number in your phone's contacts and send it the activation message shown on that page.
+2. You'll get a WhatsApp reply with your **apikey**.
+3. In GitHub go to **Settings → Secrets and variables → Actions → New repository secret** and add:
+   - `OWNER_WHATSAPP`: your WhatsApp number, for example `916375411047` (country code, no `+`);
+   - `CALLMEBOT_API_KEY`: the apikey from step 2.
+4. Run **Actions → Deploy chatbot API → Run workflow**.
+5. Check `<server address>/health?check=ai`. It should show `"WHATSAPP_ALERTS":true`.
+
+Without these two secrets, product requests are still emailed. If a WhatsApp alert fails, the email has already gone out, so nothing is lost.
+
 ## Protection
 
 - **Bot check:** Cloudflare Turnstile, invisible to most visitors, before a chat session starts. It is required in production.
@@ -108,7 +128,7 @@ Then run **Actions → Deploy Navin 3D website → Run workflow**. The chat butt
 | `EMAIL_FROM` | sender name and address, default `Navin 3D Website <onboarding@resend.dev>`. After verifying a domain in Resend, use e.g. `Navin 3D <enquiries@yourdomain.in>`. |
 | `BUSINESS_NAME`, `BUSINESS_PHONE`, `WEBSITE_URL` | used in the email |
 
-**Secrets** (GitHub Secrets, copied to Cloudflare by the workflow): `GEMINI_API_KEY`, `RESEND_API_KEY`, `OWNER_EMAIL`, `TURNSTILE_SECRET_KEY`, `SIGNING_SECRET`.
+**Secrets** (GitHub Secrets, copied to Cloudflare by the workflow): `GEMINI_API_KEY`, `RESEND_API_KEY`, `OWNER_EMAIL`, `TURNSTILE_SECRET_KEY`, `SIGNING_SECRET`, and optionally `OWNER_WHATSAPP` and `CALLMEBOT_API_KEY` (WhatsApp alerts).
 
 **Changing the enquiry email:** update the `OWNER_EMAIL` secret in GitHub and re-run **Deploy chatbot API**. With `onboarding@resend.dev`, the new address must be the one you signed up to Resend with. Otherwise, verify a domain in Resend first.
 
@@ -125,7 +145,7 @@ Then run **Actions → Deploy Navin 3D website → Run workflow**. The chat butt
 cd chatbot-api
 npm install
 cp .dev.vars.example .dev.vars   # fill in real keys; leave TURNSTILE_SECRET_KEY empty for local use
-npm test                         # 45 automated tests (no keys needed)
+npm test                         # 47 automated tests (no keys needed)
 npm run dev                      # server on http://localhost:8787
 npm run check:live               # real Gemini conversation checks (needs GEMINI_API_KEY; sends no email)
 ```

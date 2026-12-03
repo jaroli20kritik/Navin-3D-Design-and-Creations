@@ -1,5 +1,5 @@
 import { CheckCircle2, ClipboardList, Loader2, Pencil, Send } from "lucide-react";
-import { ENQUIRY_TYPE_LABEL, FIELDS, type EnquirySummary } from "./contract";
+import { ENQUIRY_TYPE_LABEL, fieldRule, FIELDS, type EnquirySummary } from "./contract";
 import { products } from "../data/products";
 import type { SummaryState } from "./useChat";
 
@@ -25,7 +25,7 @@ export function EnquirySummaryCard({ summary, state, hasImage, busy, onConfirm, 
       continue;
     }
     const v = e[f.key];
-    if (v || f.rule !== "optional") rows.push([f.label, v || "Not specified"]);
+    if (v || fieldRule(e.enquiryType, f.key) !== "optional") rows.push([f.label, v || "Not specified"]);
     if (f.key === "productName" && base) rows.push(["Based on", base.name]);
   }
   rows.push(["Reference image", hasImage ? "Attached ✓" : "None"]);
@@ -51,7 +51,11 @@ export function EnquirySummaryCard({ summary, state, hasImage, busy, onConfirm, 
       <footer className="border-t border-line bg-paper px-4 py-3">
         {done ? (
           <p className="flex items-center gap-2 text-sm font-semibold text-whatsapp">
-            <CheckCircle2 className="h-4 w-4" aria-hidden="true" /> {state === "duplicate" ? "Already received" : "Submitted"}
+            <CheckCircle2 className="h-4 w-4" aria-hidden="true" /> {state === "duplicate" ? "Already received" : summary.autoSend ? "Sent to our team" : "Submitted"}
+          </p>
+        ) : summary.autoSend && state === "submitting" ? (
+          <p className="flex items-center gap-2 text-sm font-semibold text-ink-2">
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Sending to our team…
           </p>
         ) : state === "replaced" ? (
           <p className="text-xs text-muted">Replaced by an updated summary.</p>

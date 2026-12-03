@@ -24,6 +24,7 @@ import { EmailDuplicateError, EmailFailedError, enquirySubject, renderEnquiryEma
 import { createSummary, verifySummary } from "./services/enquiry.ts";
 import { productFacts, productSlugs } from "./services/knowledge.ts";
 import { corsHeaders, signToken, turnstileVerifier, verifyToken, withinLimit, type TurnstileVerifier } from "./services/security.ts";
+import { callMeBotNotifier, productRequestAlert, WhatsAppFailedError, type WhatsAppNotifier } from "./services/whatsapp.ts";
 import { decodeBase64, detectImageType, sanitiseEnquiry, validateEnquiry } from "./services/validation.ts";
 
 const SESSION_TTL_MS = 2 * 60 * 60 * 1000;
@@ -33,6 +34,8 @@ export interface Deps {
   model?: (cfg: Config) => ChatModel;
   mailer?: (cfg: Config) => Mailer;
   turnstile?: (cfg: Config) => TurnstileVerifier;
+  /** WhatsApp alert to the owner; undefined result = not configured. */
+  whatsapp?: (cfg: Config) => WhatsAppNotifier | undefined;
   now?: () => Date;
 }
 
@@ -176,6 +179,12 @@ export function createWorker(deps: Deps = {}) {
     }
     if (enquiry.baseProductSlug && !productSlugs.has(enquiry.baseProductSlug)) enquiry.baseProductSlug = "";
 
+    // A product that isn't in the list goes to the owner straight away (no Confirm step).
+    if (summary && summary.enquiry.enquiryType === "custom_new") {
+      summary.autoSend = true;
+      out.reply = `Thank you, ${summary.enquiry.customerName.split(" ")[0]}! 🙏 I'm sending your requirement to our team now — they'll check whether we can make it and reply to you on WhatsApp.`;
+    }
+
     return {
       reply: out.reply.trim().slice(0, 3000),
       intent: out.intent,
@@ -225,7 +234,7 @@ export function createWorker(deps: Deps = {}) {
         subject: enquirySubject(v.enquiry, cfg.business.name),
         html,
         text,
-        replyTo: v.enquiry.email,
+        replyTo: v.enquiry.email || undefined,
         attachments: attachment ? [attachment] : undefined,
         idempotencyKey: enquiryId,
       });
@@ -238,6 +247,19 @@ export function createWorker(deps: Deps = {}) {
       throw new HttpError(502, "email_failed", "We couldn't send your enquiry right now. Please try again in a minute, or contact us on WhatsApp.");
     }
     log("enquiry_sent", { enquiryId, type: v.enquiry.enquiryType, image: !!attachment });
+
+    // Product requests also reach the owner on WhatsApp (best effort: the email is already sent).
+    if (v.enquiry.enquiryType === "custom_new") {
+      const notify = (deps.whatsapp ?? ((c: Config) => (c.whatsapp ? callMeBotNotifier(c.whatsapp) : undefined)))(cfg);
+      if (notify) {
+        try {
+          await notify(productRequestAlert(v.enquiry, enquiryId, !!attachment));
+          log("whatsapp_sent", { enquiryId });
+        } catch (err) {
+          log("whatsapp_failed", { enquiryId, reason: err instanceof WhatsAppFailedError ? err.message : "unknown" });
+        }
+      }
+    }
     return { ok: true, enquiryId, duplicate: false };
   }
 
@@ -263,6 +285,7 @@ export function createWorker(deps: Deps = {}) {
           OWNER_EMAIL: has("OWNER_EMAIL"),
           TURNSTILE_SECRET_KEY: has("TURNSTILE_SECRET_KEY"),
           SIGNING_SECRET_OK: (env.SIGNING_SECRET?.trim().length ?? 0) >= 32,
+          WHATSAPP_ALERTS: has("OWNER_WHATSAPP") && has("CALLMEBOT_API_KEY"),
         };
         let gemini: unknown = "skipped (no key)";
         if (settings.GEMINI_API_KEY) {

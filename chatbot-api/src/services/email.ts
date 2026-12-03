@@ -78,6 +78,7 @@ export interface EmailContext {
 }
 
 export function enquirySubject(e: Enquiry, business: string): string {
+  if (e.enquiryType === "custom_new") return `Can we make this? New product request - ${e.productName}`.slice(0, 180);
   const kind = e.enquiryType === "existing_product" ? "New Product Enquiry" : "New Custom Product Enquiry";
   return `${kind} - ${business} - ${e.productName}`.slice(0, 180);
 }
@@ -91,7 +92,7 @@ export function renderEnquiryEmail(e: Enquiry, ctx: EmailContext): { html: strin
   const type = e.enquiryType ? ENQUIRY_TYPE_LABEL[e.enquiryType] : "Enquiry";
   const customer: Array<[string, string]> = [
     ["Name", e.customerName],
-    ["Email", e.email],
+    ["Email", show(e.email)],
     ["Mobile / WhatsApp", mobile],
   ];
   const product: Array<[string, string]> = [
@@ -103,11 +104,11 @@ export function renderEnquiryEmail(e: Enquiry, ctx: EmailContext): { html: strin
     ["Design requirements", show(e.designRequirements)],
     ["Dimensions", show(e.dimensions)],
     ["Preferred colour", show(e.colour)],
-    ["Quantity", e.quantity],
+    ["Quantity", show(e.quantity)],
     ["Budget", show(e.budget)],
     ["Purpose", show(e.purpose)],
     ["Required delivery date", show(e.deliveryDate)],
-    ["Delivery location", e.deliveryCity],
+    ["Delivery location", show(e.deliveryCity)],
   ];
   const submitted = formatIST(ctx.submittedAt);
   const waDigits = e.mobile.replace(/\D/g, "");
@@ -137,7 +138,7 @@ export function renderEnquiryEmail(e: Enquiry, ctx: EmailContext): { html: strin
 </td></tr>
 <tr><td style="background:#f6f7fb;padding:22px 24px 28px;border:1px solid #e1e5ef;border-top:0;border-radius:0 0 12px 12px;color:#0e1a3d">
 <p style="margin:0 0 6px;font-size:15px">Dear ${esc(ctx.business.name)} Team,</p>
-<p style="margin:0;font-size:15px;color:#2a3557">You have received a new ${esc(type.toLowerCase())} through your website.</p>
+<p style="margin:0;font-size:15px;color:#2a3557">${e.enquiryType === "custom_new" ? "A customer asked for a product that is <b>not in your product list</b>. Please let them know on WhatsApp whether you can make it." : `You have received a new ${esc(type.toLowerCase())} through your website.`}</p>
 <div style="margin-top:18px">
 ${e.email ? button(`mailto:${e.email}?subject=${encodeURIComponent(`Re: ${e.productName} (${ctx.enquiryId})`)}`, "Reply by email", "#2445c8") : ""}
 ${waDigits ? button(`https://wa.me/${waDigits}`, "WhatsApp customer", "#1fa855") : ""}
@@ -150,14 +151,16 @@ ${ctx.baseProductUrl ? section("Listed product page", `<div style="font-size:14p
 <p style="margin:26px 0 0;font-size:14px"><span style="display:inline-block;padding:4px 10px;border-radius:999px;background:#fbf6e9;color:#8f6f22;font-weight:bold;font-size:12px">ENQUIRY STATUS: NEW</span></p>
 <p style="margin:16px 0 0;font-size:14px;color:#2a3557">Please contact the customer to discuss pricing, feasibility and delivery details.</p>
 <p style="margin:22px 0 0;font-size:14px;color:#2a3557">Regards,<br><b>${esc(ctx.business.name)}</b><br>${ctx.business.websiteUrl ? `Website: <a href="${esc(ctx.business.websiteUrl)}" style="color:#2445c8">${esc(ctx.business.websiteUrl)}</a>` : ""}</p>
-<p style="margin:22px 0 0;font-size:11px;color:#8a93ad">Sent automatically by the website chatbot after the customer reviewed and confirmed these details. Reply to this email to reach the customer.</p>
+<p style="margin:22px 0 0;font-size:11px;color:#8a93ad">Sent automatically by the website chatbot${e.enquiryType === "custom_new" ? "" : " after the customer reviewed and confirmed these details"}.${e.email ? " Reply to this email to reach the customer." : ""}</p>
 </td></tr></table></td></tr></table></body></html>`;
 
   const line = ([k, v]: [string, string]) => `${k}: ${v}`;
   const text = [
     `Dear ${ctx.business.name} Team,`,
     ``,
-    `You have received a new ${type.toLowerCase()} through your website.`,
+    e.enquiryType === "custom_new"
+      ? `A customer asked for a product that is not in your product list. Please let them know on WhatsApp whether you can make it.`
+      : `You have received a new ${type.toLowerCase()} through your website.`,
     `Enquiry ID: ${ctx.enquiryId}`,
     `Submitted: ${submitted}`,
     ``,

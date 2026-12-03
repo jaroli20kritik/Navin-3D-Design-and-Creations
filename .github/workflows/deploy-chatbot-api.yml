@@ -5,6 +5,7 @@
 #   CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID       – to deploy
 #   GEMINI_API_KEY, RESEND_API_KEY, OWNER_EMAIL,
 #   TURNSTILE_SECRET_KEY, SIGNING_SECRET              – copied into the Worker as secrets
+#   OWNER_WHATSAPP, CALLMEBOT_API_KEY                 – optional: WhatsApp alerts for product requests
 # Until CLOUDFLARE_API_TOKEN is added, the deploy step is skipped (tests still run).
 name: Deploy chatbot API
 
@@ -56,10 +57,12 @@ jobs:
           OWNER_EMAIL: ${{ secrets.OWNER_EMAIL }}
           TURNSTILE_SECRET_KEY: ${{ secrets.TURNSTILE_SECRET_KEY }}
           SIGNING_SECRET: ${{ secrets.SIGNING_SECRET }}
+          OWNER_WHATSAPP: ${{ secrets.OWNER_WHATSAPP }}
+          CALLMEBOT_API_KEY: ${{ secrets.CALLMEBOT_API_KEY }}
         # Only non-empty values are sent; values never appear in the log.
         run: |
           node -e '
-            const keys = ["GEMINI_API_KEY","RESEND_API_KEY","OWNER_EMAIL","TURNSTILE_SECRET_KEY","SIGNING_SECRET"];
+            const keys = ["GEMINI_API_KEY","RESEND_API_KEY","OWNER_EMAIL","TURNSTILE_SECRET_KEY","SIGNING_SECRET","OWNER_WHATSAPP","CALLMEBOT_API_KEY"];
             const out = Object.fromEntries(keys.filter(k => process.env[k]).map(k => [k, process.env[k]]));
             console.error("Updating secrets: " + (Object.keys(out).join(", ") || "none"));
             process.stdout.write(JSON.stringify(out));

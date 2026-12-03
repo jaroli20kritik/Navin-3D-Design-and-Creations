@@ -2,7 +2,7 @@
  * Validation service: cleans and checks every enquiry field on the server.
  * The AI and the browser are never trusted for this.
  */
-import { emptyEnquiry, FIELDS, type Enquiry, type EnquiryType, type TextField } from "../../../src/chatbot/contract.ts";
+import { emptyEnquiry, fieldRule, FIELDS, type Enquiry, type EnquiryType, type TextField } from "../../../src/chatbot/contract.ts";
 
 const ENQUIRY_TYPES: EnquiryType[] = ["existing_product", "customize_existing", "custom_new"];
 
@@ -75,11 +75,16 @@ export function validateEnquiry(e: Enquiry): ValidationResult {
   const problems: ValidationResult["problems"] = {};
   const enquiry = { ...e };
   if (!enquiry.enquiryType) problems.enquiryType = "enquiry type not set";
+  const quick = enquiry.enquiryType === "custom_new";
   for (const f of FIELDS) {
     const v = enquiry[f.key];
     if (f.key === "mobile") continue;
-    if (f.rule === "required" && (!v || isSkipValue(v))) problems[f.key] = "required";
-    if (f.rule === "askable" && !v) problems[f.key] = "not asked yet (skip allowed: record 'Not specified')";
+    const rule = fieldRule(enquiry.enquiryType, f.key);
+    if (rule === "required" && (!v || isSkipValue(v))) problems[f.key] = "required";
+    if (rule === "askable" && !v) problems[f.key] = "not asked yet (skip allowed: record 'Not specified')";
+  }
+  if (quick && enquiry.mobileDeclined) {
+    enquiry.mobileDeclined = false; // the owner replies on WhatsApp, so a number is needed
   }
   if (enquiry.email && !isValidEmail(enquiry.email)) problems.email = "not a valid email address";
   if (enquiry.mobileDeclined) {

@@ -44,6 +44,29 @@ const QUESTION: Record<string, string> = {
   additionalInstructions: "Anything else we should know? (type **no** if that's all)",
 };
 
+/** Product requests (not in our list): just these, then it's sent to the owner. */
+const QUICK_ORDER: TextField[] = ["description", "customerName", "mobile"];
+const QUICK_QUESTION: Record<string, string> = {
+  description: "Please describe what you need — what it is, and any size, colour or quantity you have in mind. You can also attach a photo with the 📎 button.",
+  customerName: "Thanks! May I have your name?",
+  mobile: "And your WhatsApp / mobile number? Our team will tell you there whether we can make it.",
+};
+const ask = (e: Enquiry, f: TextField) => (e.enquiryType === "custom_new" ? QUICK_QUESTION[f] : undefined) ?? QUESTION[f];
+
+/** "I want a Ram Darbar frame, 12 inch" → "Ram Darbar frame" (a short product name). */
+function shortName(msg: string): string {
+  const core = msg
+    .replace(/^\s*(hi|hello|hey|namaste)?[\s,!.]*/i, "")
+    .replace(/^(i|we)\s+(want|need|would like|am looking for|are looking for)\s+(to\s+(order|make|get)\s+)?/i, "")
+    .replace(/^(can you|could you|do you)\s+(make|print|design)\s+/i, "")
+    .replace(/^(a|an|the|some)\s+/i, "")
+    .split(/[,.;!?\n]/)[0]
+    .trim();
+  const name = core || msg.trim();
+  const short = name.length > 60 ? `${name.slice(0, 57).trim()}…` : name;
+  return short.charAt(0).toUpperCase() + short.slice(1);
+}
+
 const ASKABLE = new Set<TextField>(["designRequirements", "dimensions", "colour", "budget", "purpose", "deliveryDate", "additionalInstructions"]);
 
 const norm = (s: string) => s.toLowerCase().normalize("NFKD").replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
@@ -101,7 +124,8 @@ const ALIASES: Record<string, TextField> = {
   product: "productName", notes: "additionalInstructions", instructions: "additionalInstructions",
 };
 
-const nextMissing = (e: Enquiry): TextField | undefined => ORDER.find((f) => !e[f] && !(f === "mobile" && e.mobileDeclined));
+const nextMissing = (e: Enquiry): TextField | undefined =>
+  e.enquiryType === "custom_new" ? QUICK_ORDER.find((f) => !e[f]) : ORDER.find((f) => !e[f] && !(f === "mobile" && e.mobileDeclined));
 
 function out(reply: string, intent: Intent, enquiry: Enquiry, productSlugs: string[] = [], readyForSummary = false): ModelOutput {
   return { reply, intent, enquiry, productSlugs, readyForSummary };
@@ -139,29 +163,32 @@ export function fallbackReply(history: ChatTurn[], current: Enquiry): ModelOutpu
       }
     } else if (missing) {
       const skip = isSkipValue(msg);
-      if (missing === "mobile" && (skip || /don'?t|not share|rather not|nahi/i.test(msg))) {
+      if (missing === "mobile" && e.enquiryType === "custom_new" && (skip || /don'?t|not share|rather not|nahi/i.test(msg))) {
+        return out("Our team replies to product requests on WhatsApp, so we need a number to tell you whether we can make it. Please type your 10-digit mobile number.", e.enquiryType, e);
+      } else if (missing === "mobile" && (skip || /don'?t|not share|rather not|nahi/i.test(msg))) {
         e.mobileDeclined = true;
       } else if (skip && ASKABLE.has(missing)) {
         e[missing] = missing === "budget" ? "Not decided" : "Not specified";
       } else if (skip) {
-        return out(`This one is needed for your enquiry. ${QUESTION[missing]}`, e.enquiryType, e);
+        return out(`This one is needed for your enquiry. ${ask(e, missing)}`, e.enquiryType, e);
       } else if (missing === "email" && !isValidEmail(msg.toLowerCase())) {
         return out("That email doesn't look complete. Could you type it again? (for example name@gmail.com)", e.enquiryType, e);
       } else if (missing === "mobile" && !normaliseMobile(msg)) {
         return out("That number doesn't look right. Please type a 10-digit mobile number, or **no** if you'd rather not share it.", e.enquiryType, e);
       } else {
         e[missing] = msg;
+        if (missing === "description" && !e.productName) e.productName = shortName(msg);
       }
     }
 
     const next = nextMissing(e);
-    if (next) return out(QUESTION[next], e.enquiryType, e);
+    if (next) return out(ask(e, next), e.enquiryType, e);
     const v = validateEnquiry(e);
     if (!v.ok) {
       const bad = Object.keys(v.problems)[0] as TextField;
       if (bad && QUESTION[bad]) {
         e[bad] = "";
-        return out(`Let's fix one detail. ${QUESTION[bad]}`, e.enquiryType, e);
+        return out(`Let's fix one detail. ${ask(e, bad)}`, e.enquiryType, e);
       }
     }
     return out("Thank you! Here's a summary of your enquiry — please review it and press **Confirm & Submit**, or **Edit Details** to change anything.", e.enquiryType, e, [], true);
@@ -174,6 +201,14 @@ export function fallbackReply(history: ChatTurn[], current: Enquiry): ModelOutpu
     const base = slugs.length === 1 ? productFacts.find((p) => p.slug === slugs[0]) : undefined;
     const isCustomise = !!base && /custom|personali|name|naam|colou?r|rang|change|my /i.test(msg);
     e.enquiryType = base ? (isCustomise ? "customize_existing" : "existing_product") : "custom_new";
+    if (!base) {
+      // "I want a Hanuman idol for my car dashboard" already says what they need.
+      const meaningful = norm(msg).split(" ").filter((w) => w.length > 2 && !STOP.has(w) && !WANT.test(w));
+      if (meaningful.length >= 2) {
+        e.description = msg;
+        e.productName = shortName(msg);
+      }
+    }
     if (base) {
       e.baseProductSlug = base.slug;
       e.productName = base.name;
@@ -181,8 +216,8 @@ export function fallbackReply(history: ChatTurn[], current: Enquiry): ModelOutpu
     }
     const intro = base
       ? `Great choice — the **${base.name}**${base.customisable ? ` can be customised (${base.customisationOptions.join("; ") || "details on request"})` : ""}. I'll take a few details so our team can send you a quote.`
-      : "Sure — we make custom 3D designs too! I'll take a few details so our team can check it and send you a quote.";
-    return out(`${intro}\n\n${QUESTION[nextMissing(e)!]}`, e.enquiryType, e, base ? [base.slug] : []);
+      : "We don't have that in our list yet — but we can check if we can make it for you! I'll send your requirement straight to our team.";
+    return out(`${intro}\n\n${ask(e, nextMissing(e)!)}`, e.enquiryType, e, base ? [base.slug] : []);
   }
 
   if (slugs.length) {

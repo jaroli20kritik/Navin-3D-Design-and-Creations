@@ -10,6 +10,7 @@ export interface Env {
   /** Development/testing only: point the AI and email clients at local mocks. */
   GEMINI_BASE_URL?: string;
   RESEND_BASE_URL?: string;
+  CALLMEBOT_BASE_URL?: string;
   EMAIL_FROM?: string;
   BUSINESS_NAME?: string;
   BUSINESS_PHONE?: string;
@@ -21,6 +22,9 @@ export interface Env {
   OWNER_EMAIL?: string;
   TURNSTILE_SECRET_KEY?: string;
   SIGNING_SECRET?: string;
+  /** Optional: WhatsApp alerts for product requests (owner's number + CallMeBot key). */
+  OWNER_WHATSAPP?: string;
+  CALLMEBOT_API_KEY?: string;
 
   // Rate limiters (wrangler.toml [[ratelimits]])
   SESSION_LIMITER?: RateLimit;
@@ -41,6 +45,8 @@ export interface Config {
   turnstileSecret: string;
   signingSecret: string;
   business: { name: string; phone: string; websiteUrl: string };
+  /** Present only when both WhatsApp settings are set. */
+  whatsapp?: { phone: string; apiKey: string; baseUrl?: string };
 }
 
 export class ConfigError extends Error {}
@@ -71,6 +77,11 @@ export function readConfig(env: Env): Config {
       websiteUrl: env.WEBSITE_URL?.trim() || "",
     },
   };
+  const waPhone = env.OWNER_WHATSAPP?.replace(/\D/g, "") ?? "";
+  const waKey = env.CALLMEBOT_API_KEY?.trim() ?? "";
+  if (waPhone && waKey) {
+    cfg.whatsapp = { phone: waPhone.length === 10 ? `91${waPhone}` : waPhone, apiKey: waKey, baseUrl: (isDev && env.CALLMEBOT_BASE_URL?.trim()) || undefined };
+  }
   // Outside development the bot check is mandatory.
   if (!isDev && !cfg.turnstileSecret) missing.push("TURNSTILE_SECRET_KEY");
   if (cfg.signingSecret && cfg.signingSecret.length < 32) missing.push("SIGNING_SECRET (at least 32 characters)");
