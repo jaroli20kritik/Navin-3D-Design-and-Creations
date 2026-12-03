@@ -1,4 +1,5 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
 import { MessageCircle, X } from "lucide-react";
 import { cn } from "../lib/utils";
 import { chatEnabled } from "./config";
@@ -15,6 +16,17 @@ export function ChatbotWidget() {
   const [open, setOpen] = useState(false);
   const [mounted, setMounted] = useState(false);
   const [unread, setUnread] = useState(false);
+  const { pathname } = useLocation();
+  const lastPath = useRef(pathname);
+
+  // On phones the chat covers the whole screen, so a product link tapped in the
+  // chat would open the page hidden behind it. Step aside to show the page;
+  // the conversation is kept and the chat button brings it back.
+  useEffect(() => {
+    if (pathname === lastPath.current) return;
+    lastPath.current = pathname;
+    if (window.matchMedia("(max-width: 639px)").matches) setOpen(false);
+  }, [pathname]);
 
   useEffect(() => {
     try {
