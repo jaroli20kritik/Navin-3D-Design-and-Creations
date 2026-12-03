@@ -1,0 +1,9 @@
+# Copy to .dev.vars for `npm run dev` on your computer. Never commit .dev.vars.
+ENVIRONMENT=development
+ALLOWED_ORIGINS=http://localhost:5173,http://localhost:4173
+GEMINI_API_KEY=your-google-ai-studio-key
+RESEND_API_KEY=re_your_resend_key
+OWNER_EMAIL=you@example.com
+# Leave empty in development to skip the bot check:
+TURNSTILE_SECRET_KEY=
+SIGNING_SECRET=any-long-random-text-at-least-32-characters

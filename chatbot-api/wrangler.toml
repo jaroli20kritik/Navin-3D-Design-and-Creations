@@ -1,0 +1,37 @@
+# Cloudflare Worker for the website chatbot.
+# Secrets (GEMINI_API_KEY, RESEND_API_KEY, OWNER_EMAIL, TURNSTILE_SECRET_KEY,
+# SIGNING_SECRET) are NOT stored here — see README.md.
+name = "navin3d-chatbot-api"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+[observability]
+enabled = true
+
+[vars]
+ENVIRONMENT = "production"
+# Origins (scheme + host) allowed to call this API. Comma separated.
+ALLOWED_ORIGINS = "https://jaroli20kritik.github.io"
+GEMINI_MODEL = "gemini-flash-latest"
+EMAIL_FROM = "Navin 3D Website <onboarding@resend.dev>"
+BUSINESS_NAME = "Navin 3D Design and Creations"
+BUSINESS_PHONE = "+91 63754 11047"
+WEBSITE_URL = "https://jaroli20kritik.github.io/Navin-3D-Design-and-Creations/"
+
+# Per-visitor rate limits (no storage needed). namespace_id is any number
+# unique within your Cloudflare account.
+[[ratelimits]]
+name = "SESSION_LIMITER"
+namespace_id = "3101"
+simple = { limit = 6, period = 60 }
+
+[[ratelimits]]
+name = "CHAT_LIMITER"
+namespace_id = "3102"
+simple = { limit = 30, period = 60 }
+
+[[ratelimits]]
+name = "ENQUIRY_LIMITER"
+namespace_id = "3103"
+simple = { limit = 4, period = 60 }

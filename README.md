@@ -186,6 +186,17 @@ The fonts are loaded in `index.html`.
 
 ---
 
+## 6c. AI chatbot
+
+The website has an AI Customer Assistant. It answers product questions from the website's own product data, collects custom-order enquiries, and emails confirmed enquiries to you.
+
+- **Chat window:** `src/chatbot/`.
+- **Server:** `chatbot-api/`, which runs on Cloudflare Workers.
+- **Hidden until set up:** the chatbot stays hidden until the `CHAT_API_URL` repository variable is set.
+- **Setup and settings:** `chatbot-api/README.md`.
+
+---
+
 ## 7. Deploy (put the website online) — all free options
 
 Run `npm run build`. The finished website is the **`dist/`** folder, which any static host can serve.

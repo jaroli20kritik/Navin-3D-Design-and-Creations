@@ -3,6 +3,7 @@ import { Outlet, useLocation } from "react-router-dom";
 import { Navbar } from "./Navbar";
 import { Footer } from "./Footer";
 import { WhatsAppFloat } from "../WhatsAppFloat";
+import { ChatbotWidget } from "../../chatbot/ChatbotWidget";
 import { ErrorBoundary, PageLoader } from "../Common";
 
 function ScrollManager() {
@@ -46,6 +47,7 @@ export function Layout() {
       </main>
       <Footer />
       <WhatsAppFloat />
+      <ChatbotWidget />
     </div>
   );
 }
