@@ -112,7 +112,7 @@ export const outputSchema = {
 /* ---------------- Gemini client ---------------- */
 
 /** Current Flash models tried, in order, if the configured one is unavailable. */
-const FALLBACK_MODELS = ["gemini-flash-latest", "gemini-3.8-flash", "gemini-2.5-flash"];
+const FALLBACK_MODELS = ["gemini-flash-latest", "gemini-3.8-flash", "gemini-2.5-flash", "gemini-flash-lite-latest", "gemini-2.5-flash-lite"];
 
 /** Request styles, from best to most compatible. */
 const VARIANTS = [
@@ -148,6 +148,7 @@ export function geminiModel(opts: { apiKey: string; model: string; baseUrl?: str
     const failures: string[] = [];
     const tried = new Set<string>();
     const missingModels = new Set<string>();
+    const busy: string[] = [];
     for (const step of plan) {
       const key = `${step.model}#${step.variant}`;
       if (tried.has(key) || missingModels.has(step.model)) continue;
@@ -160,8 +161,15 @@ export function geminiModel(opts: { apiKey: string; model: string; baseUrl?: str
         return text;
       } catch (err) {
         if (err instanceof ApiError) {
-          if (err.status === 429 || err.status === 500 || err.status === 503) throw new AiBusyError(`gemini ${err.status}`);
           const detail = `${step.model}/v${step.variant}: ${err.status} ${err.message.replace(/\s+/g, " ").slice(0, 160)}`;
+          if (err.status === 429 || err.status === 500 || err.status === 503) {
+            // Busy, or no free quota for this model on this key: try the next model.
+            failures.push(detail);
+            busy.push(detail);
+            missingModels.add(step.model);
+            if (working?.model === step.model) working = null;
+            continue;
+          }
           failures.push(detail);
           // Wrong or blocked key: no point trying other models.
           if (err.status === 401 || err.status === 403 || /API_KEY|api key/i.test(err.message)) throw new AiFailedError(`gemini key problem — ${detail}`);
@@ -176,7 +184,8 @@ export function geminiModel(opts: { apiKey: string; model: string; baseUrl?: str
         failures.push(`${step.model}/v${step.variant}: ${err instanceof Error ? err.message.slice(0, 160) : "unknown"}`);
       }
     }
-    throw new AiFailedError(`all Gemini attempts failed — ${failures.slice(0, 3).join(" | ")}`);
+    if (busy.length) throw new AiBusyError(`gemini busy/quota — ${failures.slice(0, 4).join(" | ")}`);
+    throw new AiFailedError(`all Gemini attempts failed — ${failures.slice(0, 4).join(" | ")}`);
   };
 }
 
