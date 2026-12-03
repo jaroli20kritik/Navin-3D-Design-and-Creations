@@ -112,7 +112,7 @@ export const outputSchema = {
 /* ---------------- Gemini client ---------------- */
 
 /** Current Flash models tried, in order, if the configured one is unavailable. */
-export const FALLBACK_MODELS = ["gemini-flash-latest", "gemini-3.8-flash", "gemini-2.5-flash", "gemini-flash-lite-latest", "gemini-2.5-flash-lite"];
+export const FALLBACK_MODELS = ["gemini-flash-latest", "gemini-3.8-flash", "gemini-3.5-flash", "gemini-flash-lite-latest", "gemini-3.5-flash-lite"];
 
 /** Request styles, from best to most compatible. */
 const VARIANTS = [
@@ -125,13 +125,16 @@ const VARIANTS = [
  * Google has two services that accept an API key:
  *  - "gemini": Google AI Studio keys (usually start with "AIza")
  *  - "vertex": Vertex AI express-mode keys (usually start with "AQ.")
- * The key's prefix decides which is tried first; the other is the fallback.
+ * AI Studio also accepts many "AQ." keys, and Vertex needs an extra API switched
+ * on in Google Cloud, so AI Studio is always tried first.
  */
 export type Backend = "gemini" | "vertex";
-export const backendsFor = (apiKey: string): Backend[] => (apiKey.startsWith("AQ.") ? ["vertex", "gemini"] : ["gemini", "vertex"]);
+export const backendsFor = (_apiKey: string): Backend[] => ["gemini", "vertex"];
 
 export function genaiClient(apiKey: string, backend: Backend, baseUrl?: string): GoogleGenAI {
-  return new GoogleGenAI({ apiKey, ...(backend === "vertex" ? { vertexai: true } : {}), ...(baseUrl ? { httpOptions: { baseUrl } } : {}) });
+  // AI Studio: "v1beta" — the "-latest" model names and JSON-schema output only exist there.
+  const httpOptions = { ...(backend === "gemini" ? { apiVersion: "v1beta" } : {}), ...(baseUrl ? { baseUrl } : {}) };
+  return new GoogleGenAI({ apiKey, ...(backend === "vertex" ? { vertexai: true } : {}), httpOptions });
 }
 
 interface Step {
@@ -169,6 +172,7 @@ export function geminiModel(opts: { apiKey: string; model: string; baseUrl?: str
 
     const failures: string[] = [];
     const tried = new Set<string>();
+    const retried = new Set<string>();
     const skipModel = new Set<string>(); // "backend/model" that doesn't exist or is out of quota
     const skipBackend = new Set<Backend>(); // key not accepted by this service
     let busy = false;
@@ -188,6 +192,13 @@ export function geminiModel(opts: { apiKey: string; model: string; baseUrl?: str
         const status = err instanceof ApiError ? err.status : 0;
         failures.push(`${st.backend}/${st.model}/v${st.variant}: ${status || ""} ${shortError(err)}`.trim());
         if (working && key === `${working.backend}/${working.model}#${working.variant}`) working = null;
+        if (status === 503 && !retried.has(key)) {
+          retried.add(key); // "high demand" is usually momentary: one more try after a short pause
+          tried.delete(key);
+          await new Promise((r) => setTimeout(r, 700));
+          plan.splice(plan.indexOf(st) + 1, 0, st);
+          continue;
+        }
         if (status === 429 || status === 500 || status === 503) {
           busy = true; // busy, or no free quota for this model: try the next model
           skipModel.add(`${st.backend}/${st.model}`);
