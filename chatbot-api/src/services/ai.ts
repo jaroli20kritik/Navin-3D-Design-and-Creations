@@ -112,7 +112,7 @@ export const outputSchema = {
 /* ---------------- Gemini client ---------------- */
 
 /** Current Flash models tried, in order, if the configured one is unavailable. */
-const FALLBACK_MODELS = ["gemini-flash-latest", "gemini-3.8-flash", "gemini-2.5-flash", "gemini-flash-lite-latest", "gemini-2.5-flash-lite"];
+export const FALLBACK_MODELS = ["gemini-flash-latest", "gemini-3.8-flash", "gemini-2.5-flash", "gemini-flash-lite-latest", "gemini-2.5-flash-lite"];
 
 /** Request styles, from best to most compatible. */
 const VARIANTS = [
@@ -121,72 +121,106 @@ const VARIANTS = [
   { thinking: false, schema: false }, // JSON mode only; the instructions describe the shape
 ] as const;
 
-/** Remembers the model + style that worked, for the life of this server instance. */
-let working: { model: string; variant: number } | null = null;
+/**
+ * Google has two services that accept an API key:
+ *  - "gemini": Google AI Studio keys (usually start with "AIza")
+ *  - "vertex": Vertex AI express-mode keys (usually start with "AQ.")
+ * The key's prefix decides which is tried first; the other is the fallback.
+ */
+export type Backend = "gemini" | "vertex";
+export const backendsFor = (apiKey: string): Backend[] => (apiKey.startsWith("AQ.") ? ["vertex", "gemini"] : ["gemini", "vertex"]);
+
+export function genaiClient(apiKey: string, backend: Backend, baseUrl?: string): GoogleGenAI {
+  return new GoogleGenAI({ apiKey, ...(backend === "vertex" ? { vertexai: true } : {}), ...(baseUrl ? { httpOptions: { baseUrl } } : {}) });
+}
+
+interface Step {
+  backend: Backend;
+  model: string;
+  variant: number;
+}
+
+/** Remembers the service + model + style that worked, for the life of this server instance. */
+let working: Step | null = null;
+
+const shortError = (err: unknown) => (err instanceof Error ? err.message : String(err)).replace(/\s+/g, " ").replace(/AIza[\w-]+|AQ\.[\w-]+/g, "[key]").slice(0, 200);
 
 export function geminiModel(opts: { apiKey: string; model: string; baseUrl?: string }): ChatModel {
-  const ai = new GoogleGenAI({ apiKey: opts.apiKey, ...(opts.baseUrl ? { httpOptions: { baseUrl: opts.baseUrl } } : {}) });
+  const backends = backendsFor(opts.apiKey);
+  const clients = Object.fromEntries(backends.map((b) => [b, genaiClient(opts.apiKey, b, opts.baseUrl)])) as Record<Backend, GoogleGenAI>;
   const models = [...new Set([opts.model, ...FALLBACK_MODELS])];
 
   return async (system, contents) => {
-    const call = (model: string, v: (typeof VARIANTS)[number]) =>
-      ai.models.generateContent({
-        model,
+    const call = (st: Step) =>
+      clients[st.backend].models.generateContent({
+        model: st.model,
         contents: contents.map((c) => ({ role: c.role, parts: [{ text: c.text }] })),
         config: {
           systemInstruction: system,
           responseMimeType: "application/json",
-          ...(v.schema ? { responseJsonSchema: outputSchema } : {}),
+          ...(VARIANTS[st.variant].schema ? { responseJsonSchema: outputSchema } : {}),
           maxOutputTokens: 4096,
-          ...(v.thinking ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+          ...(VARIANTS[st.variant].thinking ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
         },
       });
 
-    const plan: Array<{ model: string; variant: number }> = working ? [working] : [];
-    for (const model of models) for (let variant = 0; variant < VARIANTS.length; variant++) plan.push({ model, variant });
+    const plan: Step[] = working ? [working] : [];
+    for (const backend of backends) for (const model of models) for (let variant = 0; variant < VARIANTS.length; variant++) plan.push({ backend, model, variant });
 
     const failures: string[] = [];
     const tried = new Set<string>();
-    const missingModels = new Set<string>();
-    const busy: string[] = [];
-    for (const step of plan) {
-      const key = `${step.model}#${step.variant}`;
-      if (tried.has(key) || missingModels.has(step.model)) continue;
+    const skipModel = new Set<string>(); // "backend/model" that doesn't exist or is out of quota
+    const skipBackend = new Set<Backend>(); // key not accepted by this service
+    let busy = false;
+    let attempts = 0;
+    for (const st of plan) {
+      const key = `${st.backend}/${st.model}#${st.variant}`;
+      if (tried.has(key) || skipBackend.has(st.backend) || skipModel.has(`${st.backend}/${st.model}`)) continue;
+      if (++attempts > 12) break; // keep one chat message from burning the free quota
       tried.add(key);
       try {
-        const res = await call(step.model, VARIANTS[step.variant]);
+        const res = await call(st);
         const text = res.text;
         if (!text) throw new AiFailedError("empty response");
-        working = step;
+        working = st;
         return text;
       } catch (err) {
-        if (err instanceof ApiError) {
-          const detail = `${step.model}/v${step.variant}: ${err.status} ${err.message.replace(/\s+/g, " ").slice(0, 160)}`;
-          if (err.status === 429 || err.status === 500 || err.status === 503) {
-            // Busy, or no free quota for this model on this key: try the next model.
-            failures.push(detail);
-            busy.push(detail);
-            missingModels.add(step.model);
-            if (working?.model === step.model) working = null;
-            continue;
-          }
-          failures.push(detail);
-          // Wrong or blocked key: no point trying other models.
-          if (err.status === 401 || err.status === 403 || /API_KEY|api key/i.test(err.message)) throw new AiFailedError(`gemini key problem — ${detail}`);
-          if (working && step.model === working.model && step.variant === working.variant) working = null;
-          if (err.status === 404) missingModels.add(step.model); // model doesn't exist: skip its other styles
-          continue; // 400 (setting not supported) or 404 (model not found): try the next combination
+        const status = err instanceof ApiError ? err.status : 0;
+        failures.push(`${st.backend}/${st.model}/v${st.variant}: ${status || ""} ${shortError(err)}`.trim());
+        if (working && key === `${working.backend}/${working.model}#${working.variant}`) working = null;
+        if (status === 429 || status === 500 || status === 503) {
+          busy = true; // busy, or no free quota for this model: try the next model
+          skipModel.add(`${st.backend}/${st.model}`);
+        } else if (status === 401 || status === 403 || /API[_ ]?KEY|api key|credential|unauthenticated|permission/i.test(shortError(err))) {
+          skipBackend.add(st.backend); // key not valid for this service: try the other one
+        } else if (status === 404) {
+          skipModel.add(`${st.backend}/${st.model}`);
         }
-        if (err instanceof AiFailedError) {
-          failures.push(`${step.model}/v${step.variant}: ${err.message}`);
-          continue;
-        }
-        failures.push(`${step.model}/v${step.variant}: ${err instanceof Error ? err.message.slice(0, 160) : "unknown"}`);
+        // 400 (setting not supported) and anything else: try the next combination
       }
     }
-    if (busy.length) throw new AiBusyError(`gemini busy/quota — ${failures.slice(0, 4).join(" | ")}`);
-    throw new AiFailedError(`all Gemini attempts failed — ${failures.slice(0, 4).join(" | ")}`);
+    const detail = failures.slice(0, 6).join(" | ");
+    if (busy) throw new AiBusyError(`gemini busy/quota — ${detail}`);
+    throw new AiFailedError(`all Gemini attempts failed — ${detail}`);
   };
+}
+
+/** For the self-check link: one tiny request per service/model, reporting what works. */
+export async function diagnoseGemini(opts: { apiKey: string; model: string; baseUrl?: string }) {
+  const results: Array<{ service: string; model: string; ok: boolean; status?: number; error?: string }> = [];
+  for (const backend of backendsFor(opts.apiKey)) {
+    const client = genaiClient(opts.apiKey, backend, opts.baseUrl);
+    for (const model of [...new Set([opts.model, ...FALLBACK_MODELS])]) {
+      try {
+        const r = await client.models.generateContent({ model, contents: "Reply with the single word OK.", config: { maxOutputTokens: 256 } });
+        results.push({ service: backend, model, ok: !!r.text });
+      } catch (err) {
+        results.push({ service: backend, model, ok: false, status: err instanceof ApiError ? err.status : undefined, error: shortError(err) });
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) break; // key not valid here
+      }
+    }
+  }
+  return results;
 }
 
 /* ---------------- Conversation ---------------- */

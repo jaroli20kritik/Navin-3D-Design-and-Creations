@@ -18,7 +18,8 @@ import {
   type SessionResponse,
 } from "../../src/chatbot/contract.ts";
 import { ConfigError, readConfig, type Config, type Env } from "./config.ts";
-import { AiBusyError, AiFailedError, buildContents, geminiModel, parseModelOutput, systemInstruction, type ChatModel, type ModelOutput } from "./services/ai.ts";
+import { AiBusyError, AiFailedError, buildContents, diagnoseGemini, geminiModel, parseModelOutput, systemInstruction, type ChatModel, type ModelOutput } from "./services/ai.ts";
+import { fallbackReply } from "./services/fallback.ts";
 import { EmailDuplicateError, EmailFailedError, enquirySubject, renderEnquiryEmail, resendMailer, type Mailer } from "./services/email.ts";
 import { createSummary, verifySummary } from "./services/enquiry.ts";
 import { productFacts, productSlugs } from "./services/knowledge.ts";
@@ -131,11 +132,27 @@ export function createWorker(deps: Deps = {}) {
       }
     };
 
-    let out = await ask(formatProblems(prev));
+    // Gemini first; if it's unavailable (quota, key, outage) the backup assistant answers instead.
+    let out: ModelOutput;
+    let usedBackup = false;
+    try {
+      out = await ask(formatProblems(prev));
+    } catch (err) {
+      if (!(err instanceof AiBusyError || err instanceof AiFailedError)) throw err;
+      log("ai_unavailable_backup_used", { reason: err.message.slice(0, 600) });
+      out = fallbackReply(history, prev);
+      usedBackup = true;
+    }
     let enquiry = mergeEnquiry(prev, sanitiseEnquiry(out.enquiry));
     let summary: ChatResponse["summary"];
 
-    if (out.readyForSummary) {
+    if (out.readyForSummary && usedBackup) {
+      const v = validateEnquiry(enquiry);
+      if (v.ok) {
+        enquiry = v.enquiry;
+        summary = await createSummary(cfg.signingSecret, enquiry, now());
+      }
+    } else if (out.readyForSummary) {
       const v = validateEnquiry(enquiry);
       if (v.ok) {
         enquiry = v.enquiry;
@@ -143,7 +160,12 @@ export function createWorker(deps: Deps = {}) {
       } else {
         // The model thought it was done but the server disagrees: ask it to collect what's missing.
         const missing = Object.entries(v.problems).map(([k, p]) => `${k}: ${p}`).join("; ");
-        out = await ask(formatProblems(enquiry), `Not ready for a summary yet. Still missing or invalid → ${missing}. Ask the customer for the next one (one question). Keep everything already collected.`);
+        try {
+          out = await ask(formatProblems(enquiry), `Not ready for a summary yet. Still missing or invalid → ${missing}. Ask the customer for the next one (one question). Keep everything already collected.`);
+        } catch (err) {
+          if (!(err instanceof AiBusyError || err instanceof AiFailedError)) throw err;
+          out = fallbackReply(history, enquiry);
+        }
         enquiry = mergeEnquiry(enquiry, sanitiseEnquiry(out.enquiry));
         const v2 = validateEnquiry(enquiry);
         if (out.readyForSummary && v2.ok) {
@@ -224,8 +246,29 @@ export function createWorker(deps: Deps = {}) {
       const url = new URL(req.url);
       const origin = req.headers.get("Origin");
 
-      if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/health")) {
+      if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/health") && url.searchParams.get("check") !== "ai") {
         return Response.json({ ok: true, service: "navin3d-chatbot-api" });
+      }
+
+      // Self-check: /health?check=ai — shows which settings exist (never their values)
+      // and which Google service/model accepts the Gemini key. Rate-limited.
+      if (req.method === "GET" && url.pathname === "/health") {
+        const ip = req.headers.get("CF-Connecting-IP") ?? "unknown";
+        if (!(await withinLimit(env.SESSION_LIMITER, `d:${ip}`))) return Response.json({ error: "Too many checks. Wait a minute." }, { status: 429 });
+        const has = (k: keyof Env) => !!(env[k] as string | undefined)?.trim();
+        const settings = {
+          GEMINI_API_KEY: has("GEMINI_API_KEY"),
+          GEMINI_KEY_TYPE: !has("GEMINI_API_KEY") ? "missing" : env.GEMINI_API_KEY!.trim().startsWith("AIza") ? "Google AI Studio (AIza…)" : env.GEMINI_API_KEY!.trim().startsWith("AQ.") ? "Vertex AI express (AQ.…)" : "unknown format",
+          RESEND_API_KEY: has("RESEND_API_KEY"),
+          OWNER_EMAIL: has("OWNER_EMAIL"),
+          TURNSTILE_SECRET_KEY: has("TURNSTILE_SECRET_KEY"),
+          SIGNING_SECRET_OK: (env.SIGNING_SECRET?.trim().length ?? 0) >= 32,
+        };
+        let gemini: unknown = "skipped (no key)";
+        if (settings.GEMINI_API_KEY) {
+          gemini = await diagnoseGemini({ apiKey: env.GEMINI_API_KEY!.trim(), model: env.GEMINI_MODEL?.trim() || "gemini-flash-latest" });
+        }
+        return Response.json({ settings, gemini }, { headers: { "Cache-Control": "no-store" } });
       }
 
       let cfg: Config;

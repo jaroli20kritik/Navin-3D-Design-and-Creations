@@ -125,7 +125,7 @@ Then run **Actions → Deploy Navin 3D website → Run workflow**. The chat butt
 cd chatbot-api
 npm install
 cp .dev.vars.example .dev.vars   # fill in real keys; leave TURNSTILE_SECRET_KEY empty for local use
-npm test                         # 39 automated tests (no keys needed)
+npm test                         # 45 automated tests (no keys needed)
 npm run dev                      # server on http://localhost:8787
 npm run check:live               # real Gemini conversation checks (needs GEMINI_API_KEY; sends no email)
 ```
@@ -134,6 +134,7 @@ To run the website against your local server: `VITE_CHAT_API_URL=http://localhos
 
 ## Limits of the free tiers
 
-- **Gemini's free tier has per-minute and per-day request limits.** When they're reached, customers see "I'm getting a lot of messages right now… or message us on WhatsApp". Upgrading to a paid Gemini plan removes this. No code change is needed.
+- **Gemini's free tier has per-minute and per-day request limits.** If Gemini is busy, out of quota or the key doesn't work, a **backup assistant** (no AI, `src/services/fallback.ts`) answers instead: it finds products by keyword and still collects and emails enquiries. Customers never see an error.
+- **Self-check:** open `<server address>/health?check=ai` in a browser. It shows which settings are present (never their values), the key type (`AIza…` AI Studio or `AQ.…` Vertex express) and whether each Gemini model answers.
 - **Resend free:** 3,000 emails a month and 100 a day.
 - **Cloudflare Workers free:** 100,000 requests a day.

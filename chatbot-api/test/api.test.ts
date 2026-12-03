@@ -144,15 +144,17 @@ test("12. Hindi / Hinglish messages pass through unchanged", async () => {
   assert.match(h.modelCalls[0].contents.at(-1)!.text, /naam wala keychain/);
 });
 
-test("AI busy (free-tier limit) gives a friendly 503; garbage twice gives 502", async () => {
+test("AI unavailable (busy / bad JSON): the backup assistant answers instead of an error", async () => {
   const h = harness({ replies: [new AiBusyError("gemini 429")] });
   const token = await newSession(h.worker);
-  const r = await call(h.worker, "/api/chat", { sessionToken: token, messages: msgs("hi"), enquiry: emptyEnquiry() });
-  assert.equal(r.status, 503);
-  assert.equal(r.body.code, "ai_busy");
+  const r = await call(h.worker, "/api/chat", { sessionToken: token, messages: msgs("show me keychains"), enquiry: emptyEnquiry() });
+  assert.equal(r.status, 200);
+  assert.ok(r.body.productSlugs.length > 0, "backup matched products");
+  assert.match(r.body.reply, /keychain/i);
   h.replies.push("nonsense", "still nonsense");
-  const r2 = await call(h.worker, "/api/chat", { sessionToken: token, messages: msgs("hi"), enquiry: emptyEnquiry() });
-  assert.equal(r2.status, 502);
+  const r2 = await call(h.worker, "/api/chat", { sessionToken: token, messages: msgs("hello"), enquiry: emptyEnquiry() });
+  assert.equal(r2.status, 200);
+  assert.match(r2.body.reply, /Namaste/);
 });
 
 /* ---------- Submission (scenarios 8–11, 13) ---------- */
