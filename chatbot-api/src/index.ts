@@ -266,7 +266,7 @@ export function createWorker(deps: Deps = {}) {
         };
         let gemini: unknown = "skipped (no key)";
         if (settings.GEMINI_API_KEY) {
-          gemini = await diagnoseGemini({ apiKey: env.GEMINI_API_KEY!.trim(), model: env.GEMINI_MODEL?.trim() || "gemini-flash-latest" });
+          gemini = await diagnoseGemini({ apiKey: env.GEMINI_API_KEY!.trim(), model: env.GEMINI_MODEL?.trim() || "gemini-3.5-flash-lite" });
         }
         return Response.json({ settings, gemini }, { headers: { "Cache-Control": "no-store" } });
       }

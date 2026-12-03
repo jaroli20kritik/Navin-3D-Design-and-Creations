@@ -104,7 +104,7 @@ Then run **Actions → Deploy Navin 3D website → Run workflow**. The chat butt
 | Name | What |
 |---|---|
 | `ALLOWED_ORIGINS` | websites allowed to use the API, comma separated |
-| `GEMINI_MODEL` | Gemini model, default `gemini-flash-latest` (always the current Flash model). Pin a version such as `gemini-3.8-flash` if you prefer. |
+| `GEMINI_MODEL` | Gemini model, default `gemini-3.5-flash-lite` (fast and usually available on the free tier). Other Flash models are tried automatically if it fails. |
 | `EMAIL_FROM` | sender name and address, default `Navin 3D Website <onboarding@resend.dev>`. After verifying a domain in Resend, use e.g. `Navin 3D <enquiries@yourdomain.in>`. |
 | `BUSINESS_NAME`, `BUSINESS_PHONE`, `WEBSITE_URL` | used in the email |
 

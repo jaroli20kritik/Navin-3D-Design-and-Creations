@@ -13,7 +13,7 @@ enabled = true
 ENVIRONMENT = "production"
 # Origins (scheme + host) allowed to call this API. Comma separated.
 ALLOWED_ORIGINS = "https://jaroli20kritik.github.io"
-GEMINI_MODEL = "gemini-flash-latest"
+GEMINI_MODEL = "gemini-3.5-flash-lite"
 EMAIL_FROM = "Navin 3D Website <onboarding@resend.dev>"
 BUSINESS_NAME = "Navin 3D Design and Creations"
 BUSINESS_PHONE = "+91 63754 11047"

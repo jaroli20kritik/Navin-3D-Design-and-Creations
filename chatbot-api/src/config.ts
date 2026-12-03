@@ -56,7 +56,7 @@ export function readConfig(env: Env): Config {
   const cfg: Config = {
     isDev,
     allowedOrigins: (env.ALLOWED_ORIGINS ?? "").split(",").map((s) => s.trim().replace(/\/+$/, "")).filter(Boolean),
-    geminiModel: env.GEMINI_MODEL?.trim() || "gemini-flash-latest",
+    geminiModel: env.GEMINI_MODEL?.trim() || "gemini-3.5-flash-lite",
     geminiBaseUrl: isDev ? env.GEMINI_BASE_URL?.trim() || undefined : undefined,
     geminiApiKey: need("GEMINI_API_KEY"),
     resendBaseUrl: (isDev && env.RESEND_BASE_URL?.trim()) || "https://api.resend.com",

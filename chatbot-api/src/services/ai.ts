@@ -112,7 +112,8 @@ export const outputSchema = {
 /* ---------------- Gemini client ---------------- */
 
 /** Current Flash models tried, in order, if the configured one is unavailable. */
-export const FALLBACK_MODELS = ["gemini-flash-latest", "gemini-3.8-flash", "gemini-3.5-flash", "gemini-flash-lite-latest", "gemini-3.5-flash-lite"];
+// Flash-Lite first: on the free tier the bigger Flash models are often "high demand" (503).
+export const FALLBACK_MODELS = ["gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-flash-latest", "gemini-3.5-flash", "gemini-3.8-flash"];
 
 /** Request styles, from best to most compatible. */
 const VARIANTS = [
@@ -137,6 +138,16 @@ export function genaiClient(apiKey: string, backend: Backend, baseUrl?: string):
   return new GoogleGenAI({ apiKey, ...(backend === "vertex" ? { vertexai: true } : {}), httpOptions });
 }
 
+function chatConfig(system: string, variant: number) {
+  return {
+    systemInstruction: system,
+    responseMimeType: "application/json",
+    ...(VARIANTS[variant].schema ? { responseJsonSchema: outputSchema } : {}),
+    maxOutputTokens: 4096,
+    ...(VARIANTS[variant].thinking ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+  };
+}
+
 interface Step {
   backend: Backend;
   model: string;
@@ -158,14 +169,9 @@ export function geminiModel(opts: { apiKey: string; model: string; baseUrl?: str
       clients[st.backend].models.generateContent({
         model: st.model,
         contents: contents.map((c) => ({ role: c.role, parts: [{ text: c.text }] })),
-        config: {
-          systemInstruction: system,
-          responseMimeType: "application/json",
-          ...(VARIANTS[st.variant].schema ? { responseJsonSchema: outputSchema } : {}),
-          maxOutputTokens: 4096,
-          ...(VARIANTS[st.variant].thinking ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
-        },
+        config: chatConfig(system, st.variant),
       });
+    const started = Date.now();
 
     const plan: Step[] = working ? [working] : [];
     for (const backend of backends) for (const model of models) for (let variant = 0; variant < VARIANTS.length; variant++) plan.push({ backend, model, variant });
@@ -181,6 +187,7 @@ export function geminiModel(opts: { apiKey: string; model: string; baseUrl?: str
       const key = `${st.backend}/${st.model}#${st.variant}`;
       if (tried.has(key) || skipBackend.has(st.backend) || skipModel.has(`${st.backend}/${st.model}`)) continue;
       if (++attempts > 12) break; // keep one chat message from burning the free quota
+      if (Date.now() - started > 25_000) break; // the customer is waiting: use the backup assistant instead
       tried.add(key);
       try {
         const res = await call(st);
@@ -192,7 +199,7 @@ export function geminiModel(opts: { apiKey: string; model: string; baseUrl?: str
         const status = err instanceof ApiError ? err.status : 0;
         failures.push(`${st.backend}/${st.model}/v${st.variant}: ${status || ""} ${shortError(err)}`.trim());
         if (working && key === `${working.backend}/${working.model}#${working.variant}`) working = null;
-        if (status === 503 && !retried.has(key)) {
+        if (status === 503 && !retried.has(key) && Date.now() - started < 8_000) {
           retried.add(key); // "high demand" is usually momentary: one more try after a short pause
           tried.delete(key);
           await new Promise((r) => setTimeout(r, 700));
@@ -219,18 +226,31 @@ export function geminiModel(opts: { apiKey: string; model: string; baseUrl?: str
 /** For the self-check link: one tiny request per service/model, reporting what works. */
 export async function diagnoseGemini(opts: { apiKey: string; model: string; baseUrl?: string }) {
   const results: Array<{ service: string; model: string; ok: boolean; status?: number; error?: string }> = [];
+  let chatStyle = "";
   for (const backend of backendsFor(opts.apiKey)) {
     const client = genaiClient(opts.apiKey, backend, opts.baseUrl);
     for (const model of [...new Set([opts.model, ...FALLBACK_MODELS])]) {
       try {
         const r = await client.models.generateContent({ model, contents: "Reply with the single word OK.", config: { maxOutputTokens: 256 } });
         results.push({ service: backend, model, ok: !!r.text });
+        if (r.text && !chatStyle) {
+          chatStyle = "none worked";
+          for (let v = 0; v < VARIANTS.length; v++) {
+            try {
+              const c = await client.models.generateContent({ model, contents: "Hi", config: chatConfig("Reply as JSON matching the schema. reply: a short greeting.", v) });
+              if (c.text) { chatStyle = `${backend}/${model} style ${v} OK`; break; }
+            } catch (err) {
+              chatStyle = `${backend}/${model} style ${v}: ${err instanceof ApiError ? err.status : ""} ${shortError(err)}`;
+            }
+          }
+        }
       } catch (err) {
         results.push({ service: backend, model, ok: false, status: err instanceof ApiError ? err.status : undefined, error: shortError(err) });
         if (err instanceof ApiError && (err.status === 401 || err.status === 403)) break; // key not valid here
       }
     }
   }
+  if (chatStyle) results.unshift({ service: "chat-test", model: chatStyle, ok: chatStyle.includes(" OK") });
   return results;
 }
 
