@@ -89,7 +89,8 @@ ${productCatalogueText()}`;
 const enquirySchema = {
   type: "object",
   properties: {
-    enquiryType: { type: "string", enum: ["", "existing_product", "customize_existing", "custom_new"] },
+    // Plain string (no enum): Gemini rejects empty enum values; the server validates this field.
+    enquiryType: { type: "string", description: "'' (no enquiry), existing_product, customize_existing or custom_new" },
     mobileDeclined: { type: "boolean" },
     ...Object.fromEntries(FIELDS.map((f) => [f.key, { type: "string" }])),
   },
@@ -101,7 +102,7 @@ export const outputSchema = {
   properties: {
     reply: { type: "string" },
     intent: { type: "string", enum: ["existing_product", "customize_existing", "custom_new", "general", "smalltalk"] },
-    productSlugs: { type: "array", items: { type: "string" }, maxItems: 3 },
+    productSlugs: { type: "array", items: { type: "string" } },
     enquiry: enquirySchema,
     readyForSummary: { type: "boolean" },
   },
@@ -110,41 +111,72 @@ export const outputSchema = {
 
 /* ---------------- Gemini client ---------------- */
 
+/** Current Flash models tried, in order, if the configured one is unavailable. */
+const FALLBACK_MODELS = ["gemini-flash-latest", "gemini-3.8-flash", "gemini-2.5-flash"];
+
+/** Request styles, from best to most compatible. */
+const VARIANTS = [
+  { thinking: true, schema: true },
+  { thinking: false, schema: true },
+  { thinking: false, schema: false }, // JSON mode only; the instructions describe the shape
+] as const;
+
+/** Remembers the model + style that worked, for the life of this server instance. */
+let working: { model: string; variant: number } | null = null;
+
 export function geminiModel(opts: { apiKey: string; model: string; baseUrl?: string }): ChatModel {
   const ai = new GoogleGenAI({ apiKey: opts.apiKey, ...(opts.baseUrl ? { httpOptions: { baseUrl: opts.baseUrl } } : {}) });
-  let useThinkingLevel = true;
+  const models = [...new Set([opts.model, ...FALLBACK_MODELS])];
+
   return async (system, contents) => {
-    const call = () =>
+    const call = (model: string, v: (typeof VARIANTS)[number]) =>
       ai.models.generateContent({
-        model: opts.model,
+        model,
         contents: contents.map((c) => ({ role: c.role, parts: [{ text: c.text }] })),
         config: {
           systemInstruction: system,
           responseMimeType: "application/json",
-          responseJsonSchema: outputSchema,
+          ...(v.schema ? { responseJsonSchema: outputSchema } : {}),
           maxOutputTokens: 4096,
-          ...(useThinkingLevel ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+          ...(v.thinking ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
         },
       });
-    try {
-      let res;
+
+    const plan: Array<{ model: string; variant: number }> = working ? [working] : [];
+    for (const model of models) for (let variant = 0; variant < VARIANTS.length; variant++) plan.push({ model, variant });
+
+    const failures: string[] = [];
+    const tried = new Set<string>();
+    const missingModels = new Set<string>();
+    for (const step of plan) {
+      const key = `${step.model}#${step.variant}`;
+      if (tried.has(key) || missingModels.has(step.model)) continue;
+      tried.add(key);
       try {
-        res = await call();
+        const res = await call(step.model, VARIANTS[step.variant]);
+        const text = res.text;
+        if (!text) throw new AiFailedError("empty response");
+        working = step;
+        return text;
       } catch (err) {
-        // Older Flash models don't accept thinkingLevel: retry once without it.
-        if (err instanceof ApiError && err.status === 400 && useThinkingLevel && /thinking/i.test(err.message)) {
-          useThinkingLevel = false;
-          res = await call();
-        } else throw err;
+        if (err instanceof ApiError) {
+          if (err.status === 429 || err.status === 500 || err.status === 503) throw new AiBusyError(`gemini ${err.status}`);
+          const detail = `${step.model}/v${step.variant}: ${err.status} ${err.message.replace(/\s+/g, " ").slice(0, 160)}`;
+          failures.push(detail);
+          // Wrong or blocked key: no point trying other models.
+          if (err.status === 401 || err.status === 403 || /API_KEY|api key/i.test(err.message)) throw new AiFailedError(`gemini key problem — ${detail}`);
+          if (working && step.model === working.model && step.variant === working.variant) working = null;
+          if (err.status === 404) missingModels.add(step.model); // model doesn't exist: skip its other styles
+          continue; // 400 (setting not supported) or 404 (model not found): try the next combination
+        }
+        if (err instanceof AiFailedError) {
+          failures.push(`${step.model}/v${step.variant}: ${err.message}`);
+          continue;
+        }
+        failures.push(`${step.model}/v${step.variant}: ${err instanceof Error ? err.message.slice(0, 160) : "unknown"}`);
       }
-      const text = res.text;
-      if (!text) throw new AiFailedError("empty response");
-      return text;
-    } catch (err) {
-      if (err instanceof ApiError && (err.status === 429 || err.status === 503 || err.status === 500)) throw new AiBusyError(`gemini ${err.status}`);
-      if (err instanceof AiFailedError) throw err;
-      throw new AiFailedError(err instanceof Error ? err.message : "unknown");
     }
+    throw new AiFailedError(`all Gemini attempts failed — ${failures.slice(0, 3).join(" | ")}`);
   };
 }
 

@@ -262,7 +262,7 @@ export function createWorker(deps: Deps = {}) {
           status = 502;
           body = { error: "Sorry, I couldn't answer that just now. Please try again.", code: "ai_failed" };
         }
-        if (status >= 500) log("request_failed", { path: url.pathname, status, code: body.code, reason: err instanceof Error ? err.message.slice(0, 200) : "unknown" });
+        if (status >= 500) log("request_failed", { path: url.pathname, status, code: body.code, reason: err instanceof Error ? err.message.slice(0, 600) : "unknown" });
         return Response.json(body, { status, headers: { ...cors, "Cache-Control": "no-store" } });
       }
     },
